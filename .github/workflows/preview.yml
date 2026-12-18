@@ -51,7 +51,7 @@ jobs:
           npx opennextjs-cloudflare upload --preview-alias "$PREVIEW_ALIAS" | tee upload.log
           url=$(grep -oE 'https://[^ ]*workers\.dev' upload.log | grep "$PREVIEW_ALIAS" | head -n1)
           echo "url=${url}" >> "$GITHUB_OUTPUT"
-      - uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
+      - uses: marocchino/sticky-pull-request-comment@c3e6139e1aa911ef0265c0fbefdcf036f68acdfe # v4.0.2
         if: env.HAS_CLOUDFLARE_SECRETS == 'true' && steps.upload.outputs.url != ''
         with:
           header: preview
