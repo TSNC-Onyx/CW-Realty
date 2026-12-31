@@ -21,14 +21,16 @@ not on `summit.admins` sees nothing of 623 (`supabase/tests/database/270-summit-
 
 - Schema `summit`; cron jobs `summit_purge_old_technical_data`, `summit_expire_stale_holds`,
   `summit_email_sweep` (every minute) and `summit_purge_email_jobs` (daily at 04:19).
-- Edge Functions `submit-form`, `manage-booking`, `summit-invite-owner`, `summit-owner-name`, `summit-email-worker`. They
-  are deployed from the 623Summit repo, never from this one. Never give a CWR function one of these
+- Edge Functions `submit-form`, `manage-booking`, `summit-invite-owner`, `summit-owner-name`, `summit-email-worker`,
+  `summit-email-events`. They are deployed from the 623Summit repo, never from this one. Never give a CWR function one of these
   names.
 - Function secrets `SUMMIT_ALLOWED_ORIGIN` (the 623 site address), and for `summit-email-worker`:
   `SUMMIT_EMAIL_FROM` (an address on CWR's verified MailerSend domain), `SUMMIT_EMAIL_FROM_NAME`
   (default "623 Summit Avenue"), `SUMMIT_SITE_URL` (must be one of the `SUMMIT_ALLOWED_ORIGIN`
   entries; default the first) and `SUMMIT_EMAIL_TRANSPORT` (`mailersend`, the default, or `log` on an
-  http site only). The worker also reads the project's shared `MAILERSEND_API_KEY`.
+  http site only). The worker also reads the project's shared `MAILERSEND_API_KEY`. For
+  `summit-email-events`: `SUMMIT_MAILERSEND_SIGNING_SECRET`, the signing secret MailerSend shows for
+  623's webhook; without it bounce reports are refused with a 503.
 - Vault secret `summit_email_worker_secret` (made by the migration; the database sends it when it
   wakes `summit-email-worker`).
 - Migrations for `summit` live in this repo. The 623Summit repo has no migrations and must never run
@@ -51,6 +53,20 @@ not on `summit.admins` sees nothing of 623 (`supabase/tests/database/270-summit-
 `docs/guest-email-plan.md`). Booking changes queue rows in `summit.email_jobs`; `summit-email-worker`
 claims and sends them through MailerSend. CWR's queue, worker and Notifications log never see them.
 
+A new inquiry queues two kinds of job (`20261230000100_summit_inquiry_emails.sql`, tests in
+`340-summit-inquiry-emails.test.sql`; plan: 623Summit repo `docs/finish-site-plan.md`):
+
+- `inquiry_alert`: to the `owner_alert_to` addresses, with the sender's name and topic only.
+- `inquiry_reply`: one short fixed reply to the sender, at most once in 24 hours per address.
+
+Together they stop at 40 in 24 hours (`c_daily_cap` in `summit.queue_inquiry_email()`), so inquiry
+spam cannot use up `daily_limit`. A fault in queueing, or a lock it cannot get within a second, is raised as a
+warning and the inquiry is still saved.
+
+MailerSend reports hard bounces to `summit-email-events`, which calls
+`summit.record_email_bounce(message_id, reason)` (service role only). It turns that one sent job into
+`not_sent`; reports about CWR's email match nothing and are ignored.
+
 The settings row is `summit.email_settings` (exactly one row):
 
 | Column | Meaning |
@@ -58,7 +74,7 @@ The settings row is `summit.email_settings` (exactly one row):
 | `is_live` | Off by default. Off means nothing is queued, claimed or sent, and the 623 pages make no email promise. Waiting emails still expire after 48 hours. |
 | `worker_url` | The `summit-email-worker` address (`https://<ref>.supabase.co/functions/v1/summit-email-worker`). Null keeps the wake-up off. |
 | `reply_to` | Reply-To on guest emails. Empty: no Reply-To, and the footer gives the house phone. |
-| `owner_alert_to` | Addresses for owner alerts. Empty: no owner alerts are queued. |
+| `owner_alert_to` | Addresses for owner alerts (bookings and inquiries). Empty: no owner alerts are queued. |
 | `daily_limit` | Emails sent per 24 hours before claiming stops (default 200), protecting the MailerSend limits CWR shares. |
 
 Change it in the SQL editor, for example `update summit.email_settings set is_live = false;`.
@@ -79,11 +95,11 @@ Change it in the SQL editor, for example `update summit.email_settings set is_li
 1. `update summit.email_settings set is_live = false;` This stops queueing, claiming and wake-ups at
    once.
 2. Revert the 623Summit commits, redeploy `manage-booking` and `submit-form`, delete
-   `summit-email-worker`, and publish the reverted pages. Until this is done the pages and functions
+   `summit-email-worker` and `summit-email-events`, and publish the reverted pages. Until this is done the pages and functions
    still read `email_guest`, `email_jobs` and `email_settings`, so do not run step 3 first.
 3. Only if asked, a new forward migration that:
    - unschedules `summit_email_sweep` and `summit_purge_email_jobs`;
-   - drops the triggers `bookings_queue_email` and `email_jobs_wake_worker` and the new functions;
+   - drops the triggers `bookings_queue_email`, `inquiries_queue_email` and `email_jobs_wake_worker` and the new functions;
    - drops `summit.email_jobs`, `summit.email_settings`, `summit.link_requests`,
      `summit.token_rotations` and the types `summit.email_job_kind`, `summit.email_job_status`;
    - drops `summit.bookings.email_guest`;
